@@ -1,7 +1,7 @@
 ---
 title: "Wild-type and 3xTG-AD both unseen: deviation scores (log DR, warped BLR)"
 format: gfm
-jupyter: pcn14
+jupyter: python3
 execute:
   echo: true
   warning: true
@@ -70,6 +70,22 @@ PCN_VERSION = version("pcntoolkit")
 USE_Y_TRANSFORM = tuple(int(v) for v in PCN_VERSION.split(".")[:2]) >= (1, 3)
 print(f"PCNToolkit {PCN_VERSION}; log done by",
       "y_transform='log'" if USE_Y_TRANSFORM else "hand (np.log)")
+NEW_PCN = USE_Y_TRANSFORM
+def spline_basis(columns):
+    """B-splines (degree 3, 5 uniform knots) on the given covariate columns.
+
+    PCNToolkit >= 1.3 needs one BsplineBasisFunction per column, combined with
+    CompositeBasisFunction: a single BsplineBasisFunction with a list of
+    columns silently makes no splines there (the covariates stay linear).
+    PCNToolkit 1.1.2 accepts the list directly.
+    """
+    if NEW_PCN:
+        from pcntoolkit.math_functions.basis_function import CompositeBasisFunction
+        return CompositeBasisFunction(parts=[
+            BsplineBasisFunction(basis_column=c, degree=3, nknots=5) for c in columns])
+    return BsplineBasisFunction(basis_column=columns, degree=3, nknots=5)
+
+
 if SEX_AS_BATCH_EFFECT and not USE_Y_TRANSFORM:
     print("NOTE: sex batch effect is only run with PCNToolkit >= 1.3")
 
@@ -83,8 +99,8 @@ fig_dir = out_dir / "figures"
 fig_dir.mkdir(parents=True, exist_ok=True)
 
 MM = 1 / 25.4
-WT_COLOR = "#2a78d6"
-AD_COLOR = "#eb6834"
+WT_COLOR = "#F2C200"   # yellow, as in the centile plots
+AD_COLOR = "crimson"   # red, as in the centile plots
 RAW_COLOR = "#6b6a64"
 Z_COLOR = "#6250d6"
 INK = "#2b2b29"
@@ -137,8 +153,8 @@ train_df = (
 spline_columns = [covariates.index(c) for c in ["Age(week)", "FD average", "log_tSNR"]]
 
 blr_kwargs = dict(
-    basis_function_mean=BsplineBasisFunction(basis_column=spline_columns, degree=3, nknots=5),
-    basis_function_var=BsplineBasisFunction(basis_column=spline_columns, degree=3, nknots=5),
+    basis_function_mean=spline_basis(spline_columns),
+    basis_function_var=spline_basis(spline_columns),
     heteroskedastic=True,
     warp_name="WarpSinhArcsinh",
 )
@@ -261,7 +277,7 @@ fig, ax = plt.subplots(figsize=(60 * MM, 60 * MM))
 for grp, color in [("Wild-type", WT_COLOR), ("3xTG-AD", AD_COLOR)]:
     zz = np.sort(both.loc[both.Group == grp, [f"{c}_Z" for c in COMPONENTS]].to_numpy().ravel())
     theo = norm.ppf((np.arange(1, len(zz) + 1) - 0.5) / len(zz))
-    ax.scatter(theo, zz, s=3, color=color, alpha=0.6, lw=0, label=f"{grp} (18 networks pooled)")
+    ax.scatter(theo, zz, s=4, color=color, alpha=0.7, edgecolors="#39434B", linewidths=0.15, label=f"{grp} (18 networks pooled)")
 lim = [-4, 4]
 ax.plot(lim, lim, "--", color=MUTED, lw=0.7)
 ax.set(xlim=lim, ylim=lim, xlabel="Theoretical N(0,1) quantile", ylabel="Observed z")
@@ -306,7 +322,7 @@ for ax, comp in zip(axes, FIG_COMPONENTS):
     ax.plot(age_grid, c.sel(centile=0.5), color=INK, lw=1)
     for grp, color, dx in [("Wild-type", WT_COLOR, -0.6), ("3xTG-AD", AD_COLOR, 0.6)]:
         g = both[both.Group == grp]
-        ax.scatter(g["Age(week)"] + dx, g[comp], s=7, color=color, lw=0, alpha=0.85,
+        ax.scatter(g["Age(week)"] + dx, g[comp], s=9, color=color, edgecolors="#39434B", linewidths=0.25, alpha=0.9,
                    label=f"{grp} (n={len(g)})")
     ax.set_title(ACRONYM[comp])
     ax.set_xlabel("Age (weeks)")

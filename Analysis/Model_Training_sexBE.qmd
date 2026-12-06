@@ -1,7 +1,7 @@
 ---
 title: "Model Training, C version: sex as batch effect (log DR, PCNToolkit >= 1.3)"
 format: gfm
-jupyter: pcn14
+jupyter: python3
 execute:
   echo: true
   warning: true
@@ -9,7 +9,7 @@ execute:
 ---
 
 **C version** = the B version (log DR, warped BLR, B-splines on age, FD and
-log tSNR) + **sex as a batch effect**, as suggested by Konstantinos (and the
+log tSNR, built with `CompositeBasisFunction` in PCNToolkit 1.4) + **sex as a batch effect**, as suggested by Konstantinos (and the
 neurostars post): `fixed_effect=True` gives each sex its own mean offset,
 `fixed_effect_var=True` its own spread.
 
@@ -46,6 +46,22 @@ PCN_VERSION = version("pcntoolkit")
 assert tuple(int(v) for v in PCN_VERSION.split(".")[:2]) >= (1, 3), \
     f"this notebook needs PCNToolkit >= 1.3 (found {PCN_VERSION})"
 print("PCNToolkit", PCN_VERSION)
+NEW_PCN = True
+
+
+def spline_basis(columns):
+    """B-splines (degree 3, 5 uniform knots) on the given covariate columns.
+
+    PCNToolkit >= 1.3 needs one BsplineBasisFunction per column, combined with
+    CompositeBasisFunction: a single BsplineBasisFunction with a list of
+    columns silently makes no splines there (the covariates stay linear).
+    PCNToolkit 1.1.2 accepts the list directly.
+    """
+    if NEW_PCN:
+        from pcntoolkit.math_functions.basis_function import CompositeBasisFunction
+        return CompositeBasisFunction(parts=[
+            BsplineBasisFunction(basis_column=c, degree=3, nknots=5) for c in columns])
+    return BsplineBasisFunction(basis_column=columns, degree=3, nknots=5)
 
 root = Path.cwd().parent
 model_dir = root / "results" / "normative_model_log_sexBE"
@@ -102,8 +118,8 @@ print(f"train {len(train_idx)} scans, test {len(test_idx)} scans")
 def make_model(covariates, sex_batch_effect, save_dir):
     spline_columns = [covariates.index(c) for c in ["Age(week)", "FD average", "log_tSNR"]]
     blr_kwargs = dict(
-        basis_function_mean=BsplineBasisFunction(basis_column=spline_columns, degree=3, nknots=5),
-        basis_function_var=BsplineBasisFunction(basis_column=spline_columns, degree=3, nknots=5),
+        basis_function_mean=spline_basis(spline_columns),
+        basis_function_var=spline_basis(spline_columns),
         heteroskedastic=True,
         warp_name="WarpSinhArcsinh",
     )
@@ -239,16 +255,30 @@ Predicted median and 5–95 % range for a female and a male mouse with the
 same reference protocol (most common protocol of the largest dataset,
 median FD and tSNR), across age.
 
+Each sex's curve is drawn **only where that sex has data**:
+
+* solid line and band from its youngest scan to the 95th percentile of its ages;
+* dashed line and lighter band up to its oldest scan (sparse data);
+* nothing beyond (pure extrapolation).
+
+Tick marks at the bottom show the ages of the training scans of each sex.
+
 ```{python}
 reference_dataset = model_df["Dataset_name"].value_counts().idxmax()
 ref_src = model_df[model_df["Dataset_name"] == reference_dataset]
 reference = {c: ref_src[c].mode().iloc[0] for c in covariates_C}
 reference["FD average"] = model_df["FD average"].median()
 reference["log_tSNR"] = model_df["log_tSNR"].median()
-age = np.linspace(model_df["Age(week)"].min(), model_df["Age(week)"].max(), 120)
 
-curves = {}
+FIG_COMPONENTS = SELECTED_COMPONENTS[:-1] + ["comp11", SELECTED_COMPONENTS[-1]]
+train_ages = model_df.loc[train_idx]
+
+age_range, curves = {}, {}
 for sex in ["F", "M"]:
+    ages_sex = model_df.loc[model_df["Sex"] == sex, "Age(week)"]
+    lo, dense_hi, hi = ages_sex.min(), ages_sex.quantile(0.95), ages_sex.max()
+    age_range[sex] = (lo, dense_hi, hi)
+    age = np.linspace(lo, hi, 120)
     grid = pd.DataFrame({c: [reference[c]] * len(age) for c in covariates_C})
     grid["Age(week)"] = age
     grid["Sex"] = sex
@@ -257,21 +287,159 @@ for sex in ["F", "M"]:
     nd = NormData.from_dataframe(name=f"grid_{sex}", dataframe=grid, covariates=covariates_C,
                                  batch_effects=["Sex"], response_vars=response_vars, remove_Nan=False)
     model_C.compute_centiles(nd, centiles=[0.05, 0.5, 0.95])
-    curves[sex] = nd["centiles"]
+    curves[sex] = (age, nd["centiles"])
+    print(f"{sex}: {len(ages_sex)} scans, ages {lo:.0f}-{hi:.0f} weeks, 95 % of scans <= {dense_hi:.0f} weeks")
 
-fig, axes = plt.subplots(1, len(SELECTED_COMPONENTS), figsize=(3 * len(SELECTED_COMPONENTS), 3))
-for ax, comp in zip(axes, SELECTED_COMPONENTS):
+fig, axes = plt.subplots(1, len(FIG_COMPONENTS), figsize=(3 * len(FIG_COMPONENTS), 3.3))
+for ax, comp in zip(axes, FIG_COMPONENTS):
     for sex, color in SEX_COLORS.items():
-        c = curves[sex].sel(response_vars=comp)
-        ax.fill_between(age, c.sel(centile=0.05), c.sel(centile=0.95), color=color, alpha=0.12, lw=0)
-        ax.plot(age, c.sel(centile=0.5), color=color, lw=1.5, label=sex)
+        age, cent = curves[sex]
+        lo, dense_hi, hi = age_range[sex]
+        c = cent.sel(response_vars=comp)
+        c05, c50, c95 = (c.sel(centile=q).values for q in (0.05, 0.5, 0.95))
+        dense = age <= dense_hi
+        sparse = age >= dense_hi
+        ax.fill_between(age[dense], c05[dense], c95[dense], color=color, alpha=0.15, lw=0)
+        ax.fill_between(age[sparse], c05[sparse], c95[sparse], color=color, alpha=0.05, lw=0)
+        ax.plot(age[dense], c50[dense], color=color, lw=1.6, label=f"{sex} ({lo:.0f}–{hi:.0f} wk)")
+        ax.plot(age[sparse], c50[sparse], color=color, lw=1.2, ls="--")
+    ax.set_xlim(0, model_df["Age(week)"].max() + 2)
+    ymin, ymax = ax.get_ylim()
+    for k, (sex, color) in enumerate(SEX_COLORS.items()):
+        a = train_ages.loc[train_ages["Sex"] == sex, "Age(week)"]
+        y = ymin - (0.03 + 0.04 * k) * (ymax - ymin)
+        ax.plot(a, np.full(len(a), y), "|", color=color, ms=4, alpha=0.3)
+    ax.set_ylim(ymin - 0.10 * (ymax - ymin), ymax)
     ax.set_title(ACRONYM[comp])
     ax.set_xlabel("Age (weeks)")
     ax.spines[["top", "right"]].set_visible(False)
 axes[0].set_ylabel("DR value")
-axes[-1].legend(title="Sex", frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1))
+axes[-1].legend(title="Sex (data range)", frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1))
+fig.text(0.5, -0.04, "Solid = where 95 % of that sex's scans are; dashed = sparse data up to the oldest scan; "
+         "ticks = training scan ages (pink F, blue M)", ha="center", fontsize=8, color="#52514e")
 fig.suptitle(f"C version: median and 5–95 % by sex (reference protocol: {reference_dataset})", y=1.03)
 fig.tight_layout()
 fig.savefig(fig_dir / "centiles_by_sex_C.png", dpi=200, bbox_inches="tight")
+fig.savefig(fig_dir / "centiles_by_sex_C.svg", bbox_inches="tight")
+plt.show()
+```
+
+## Model check with synthetic healthy mice
+
+`synthesize` draws fake healthy mice from the fitted C model. Here every real
+scan gets one synthetic twin with **exactly its covariates** (age, FD, tSNR,
+protocol, sex); covariates are not sampled, because the protocol columns only
+make sense in the combinations that exist. If the model describes the data
+well, real and synthetic mice should look alike in every dataset.
+
+**PCNToolkit 1.4.0 bug:** `model.synthesize()` fails with `y_transform="log"`
+(it fills Y with zeros and then takes the log). The function below does the
+same steps as the toolkit (Z ~ N(0, 1) → `backward` → back to DR values) with
+a valid placeholder for Y.
+
+Very rare synthetic values far in the warped tails are kept in the statistics;
+the boxes show quartiles and the whiskers the 5th–95th percentiles.
+
+```{python}
+import copy
+import xarray as xr
+
+def synthesize_twins(model, data, seed=0):
+    data = copy.deepcopy(data)
+    rng = np.random.default_rng(seed)
+    dims = ("observations", "response_vars")
+    coords = (data.coords["observations"], data.coords["response_vars"])
+    shape = (data.X.shape[0], len(model.response_vars))
+    data["Z"] = xr.DataArray(rng.standard_normal(shape), dims=dims, coords=coords)
+    data["Y"] = xr.DataArray(np.ones(shape), dims=dims, coords=coords)   # placeholder (log needs > 0)
+    model.preprocess(data)
+    for rv in model.response_vars:
+        X, be, _, _, _ = model.extract_data(data.sel({"response_vars": rv}))
+        data["Y"].loc[{"response_vars": rv}] = model[rv].backward(X, be, data.Z.sel({"response_vars": rv}))
+    model.postprocess(data)
+    return pd.DataFrame(data.Y.values, index=model_df.index,
+                        columns=[str(r) for r in data.Y.coords["response_vars"].values])
+
+
+synthetic = synthesize_twins(model_C, nd_C)
+log_real = np.log(model_df[response_vars])
+log_syn = np.log(synthetic[response_vars].clip(lower=1e-6))
+
+rows = []
+for ds, idx in model_df.groupby("Dataset_name").groups.items():
+    rows.append(dict(
+        Dataset=ds, scans=len(idx), mice=model_df.loc[idx, "Participant_Id"].nunique(),
+        spread_ratio=(log_real.loc[idx].std() / log_syn.loc[idx].std()).median(),
+        median_shift_pct=100 * (np.exp((log_real.loc[idx].median() - log_syn.loc[idx].median()).median()) - 1),
+    ))
+synth_check = pd.DataFrame(rows).sort_values("scans", ascending=False)
+synth_check.round(3).to_csv(model_dir / "synthetic_vs_real_by_dataset.csv", index=False)
+print("spread_ratio = SD of real log DR / SD of synthetic log DR (median over 18 networks); 1 = model spread is right")
+print("median_shift_pct = how far the real median sits from the synthetic one (median over networks)")
+print(synth_check.round(2).to_string(index=False))
+```
+
+Backup slide (16:9): V2 + RSD per dataset, real vs synthetic, and the spread
+ratio over all 18 networks.
+
+```{python}
+REAL = "#2b3a55"
+SYN = "#e8a33d"
+SHOW_NET = "comp7"
+order = synth_check["Dataset"].tolist()
+
+fig = plt.figure(figsize=(13.33, 7.5))
+gs = fig.add_gridspec(1, 2, width_ratios=[1.55, 1], left=0.08, right=0.97, top=0.80, bottom=0.27, wspace=0.28)
+ax = fig.add_subplot(gs[0])
+pos = np.arange(len(order))
+for i, ds in enumerate(order):
+    idx = model_df.index[model_df["Dataset_name"] == ds]
+    for vals, dx, color in [(model_df.loc[idx, SHOW_NET], -0.18, REAL), (synthetic.loc[idx, SHOW_NET], 0.18, SYN)]:
+        ax.boxplot(vals, positions=[i + dx], widths=0.32, patch_artist=True, showfliers=False, whis=(5, 95),
+                   boxprops=dict(facecolor=color, edgecolor=color, alpha=0.85),
+                   medianprops=dict(color="white", lw=1.5), whiskerprops=dict(color=color),
+                   capprops=dict(color=color))
+ax.set_yscale("log")
+from matplotlib.ticker import FuncFormatter
+ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+ax.yaxis.set_minor_formatter(FuncFormatter(lambda v, _: ""))
+ax.set_yticks([0.02, 0.05, 0.1, 0.2, 0.5])
+ax.set_xticks(pos)
+ax.set_xticklabels([f"{ds}\n(n={n})" for ds, n in zip(order, synth_check["scans"])], rotation=55, ha="right", fontsize=9)
+ax.set_ylabel(f"DR value, {ACRONYM[SHOW_NET]} (log scale)", fontsize=11)
+ax.text(0.99, 0.84, "Boxes: quartiles; whiskers: 5th–95th percentile", transform=ax.transAxes, ha="right", fontsize=9, color="#52514e")
+ax.set_title(f"{ACRONYM[SHOW_NET]}: real scans vs their synthetic twins", fontsize=13, loc="left")
+ax.plot([], [], "s", color=REAL, ms=10, label="Real scans")
+ax.plot([], [], "s", color=SYN, ms=10, label="Synthetic twins (same covariates)")
+ax.legend(frameon=False, loc="upper right", fontsize=10)
+ax.spines[["top", "right"]].set_visible(False)
+
+ax2 = fig.add_subplot(gs[1])
+y = np.arange(len(order))[::-1]
+sizes = 20 + 380 * synth_check["scans"] / synth_check["scans"].max()
+ax2.axvline(1, color="#52514e", ls="--", lw=1)
+ax2.scatter(synth_check["spread_ratio"], y, s=sizes, color=REAL, alpha=0.85, zorder=3)
+for yy, r in zip(y, synth_check["spread_ratio"]):
+    ax2.text(1.32, yy, f"{r:.2f}", va="center", ha="right", fontsize=9, color="#52514e")
+ax2.set_yticks(y)
+ax2.set_yticklabels(order, fontsize=9)
+ax2.set_xlim(0, 1.4)
+ax2.set_xlabel("Real spread / synthetic spread\n(median over 18 networks; 1 = model spread is right)", fontsize=10)
+ax2.set_title("Spread within each dataset", fontsize=13, loc="left")
+ax2.spines[["top", "right"]].set_visible(False)
+
+fig.suptitle("Model check: synthetic healthy mice vs real data", x=0.07, y=0.95, ha="left", fontsize=20, weight="bold")
+fig.text(0.07, 0.885, "Every real scan gets one synthetic twin drawn from the C model with exactly its covariates "
+         "(age, FD, tSNR, protocol, sex).", fontsize=11, color="#52514e")
+awake_ratio = synth_check.set_index("Dataset").loc["Awake", "spread_ratio"]
+others = synth_check[synth_check["Dataset"] != "Awake"]["spread_ratio"]
+tighter = others[others < 1]
+fig.text(0.07, 0.035,
+         f"The model reproduces the largest dataset (Awake, spread ratio {awake_ratio:.2f}), but {len(tighter)} of {len(others)} "
+         f"other datasets are tighter than\nthe model predicts ({100 * tighter.min():.0f}–{100 * tighter.max():.0f} % of its spread) "
+         "and often slightly shifted. Between-lab variance is absorbed into the model's spread:\n"
+         "z-scores are valid across labs but compressed within one lab.",
+         fontsize=11.5, color="#2b2b29")
+fig.savefig(fig_dir / "backup_slide_synthetic_vs_real.png", dpi=200)
 plt.show()
 ```

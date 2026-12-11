@@ -1,0 +1,283 @@
+---
+title: "Mice with unknown sex: random sex vs dropping them (log DR, PCNToolkit 1.4)"
+format: gfm
+jupyter: pcn14
+execute:
+  echo: true
+  warning: true
+  message: true
+---
+
+139 Multicenter mice have no recorded sex. So far their sex was assigned at
+random (`Model_Encoding.qmd`, seed 42). Konstantinos suggested dropping them
+instead. This notebook fits the same model both ways and compares them on the
+**same test scans**:
+
+* **Imputed:** all scans, random sex for the 139 mice (current version).
+* **Dropped:** the 139 mice removed.
+
+Model (B version): log(DR) via `y_transform="log"`, warped BLR
+(SinhArcsinh), heteroskedastic, B-splines on age, FD and log tSNR
+(`CompositeBasisFunction`, one spline per covariate), no batch effects.
+
+**Why the dropped model also loses medetomidine-only anesthesia:** the 139
+mice hold almost all medetomidine-only scans (76 → 5, only Douglas). With 5
+scans the model cannot estimate that covariate and the fit breaks in several
+networks. The dropped version therefore also removes those 5 Douglas scans
+and the `Anesthesia_Med` covariate.
+
+**Toolkit evaluation is switched off** (`evaluate_model=False`): in
+PCNToolkit 1.4.0 it can back-transform the predictions twice with
+`y_transform="log"` and crash. The statistics are computed here instead
+(R² on log DR, Shapiro W and MACE from the z-scores).
+
+Results go to `results/normative_model_imputed_vs_dropped/`.
+
+```{python}
+from importlib.metadata import version
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.stats import norm, shapiro
+
+from pcntoolkit import BLR, BsplineBasisFunction, NormativeModel, NormData
+from pcntoolkit.math_functions.basis_function import CompositeBasisFunction
+import pcntoolkit.util.output
+
+from component_labels import COMPONENTS, ACRONYM, SELECTED_COMPONENTS
+
+pcntoolkit.util.output.Output.set_show_messages(False)
+plt.style.use("default")
+print("PCNToolkit", version("pcntoolkit"))
+
+root = Path.cwd().parent
+out_dir = root / "results" / "normative_model_imputed_vs_dropped"
+fig_dir = out_dir / "figures"
+fig_dir.mkdir(parents=True, exist_ok=True)
+
+SEED = 42                     # train/test split
+TEST_FRACTION = 0.2
+IMP_COLOR = "#2b3a55"         # imputed
+DROP_COLOR = "#e8a33d"        # dropped
+```
+
+## Data
+
+```{python}
+d = pd.read_csv(root / "results" / "combined_dataset" / "Model_dataframe.csv")
+imputed = pd.read_csv(root / "results" / "combined_dataset" / "Sex_imputed.csv")
+
+# scan IDs are not unique across datasets: always identify a mouse by dataset + ID
+d["Mouse"] = d["Dataset_name"] + "|" + d["Participant_Id"].astype(str)
+unknown_mice = set(imputed["Dataset_name"] + "|" + imputed["Participant_Id"].astype(str))
+d["unknown_sex"] = d["Mouse"].isin(unknown_mice)
+
+ids = ["Scan_id", "Participant_Id", "Session", "Dataset_name", "Mouse", "unknown_sex"]
+covariates = [c for c in d.columns if c not in ids + COMPONENTS]
+print(f"{len(d)} scans, {d['Mouse'].nunique()} mice; unknown sex: {d['unknown_sex'].sum()} scans")
+```
+
+Protocol label for each scan (dataset + the protocol settings that differ
+inside that dataset), used to see which sites the 139 mice belong to:
+
+```{python}
+def protocol_label(r):
+    anesthesia = "awake"
+    for a in ["Iso", "Med", "Mediso", "Hal"]:
+        if r[f"Anesthesia_{a}"] == 1:
+            anesthesia = a.lower()
+    return (f"{r['MRI']:g}T_TR{int(r['MRI T.R.'])}_{'cryo' if r['Coil_encoded'] == 1 else 'RT'}_"
+            f"{anesthesia}{'_high' if r['Anesthesia_high'] == 1 else ''}")
+
+d["Protocol"] = d.apply(protocol_label, axis=1)
+print(d[d["unknown_sex"]].groupby("Protocol").size().rename("scans with unknown sex").to_string())
+```
+
+What the 139 mice take away from the training data:
+
+```{python}
+check = ["Anesthesia_Med", "Anesthesia_Iso", "Anesthesia_Mediso", "Anesthesia_Hal", "Anesthesia_high", "Coil_encoded"]
+loss = pd.DataFrame({
+    "scans_all": [int((d[c] == 1).sum()) for c in check],
+    "scans_without_unknown_sex": [int(((d[c] == 1) & ~d["unknown_sex"]).sum()) for c in check],
+}, index=check)
+print(loss.to_string())
+print("Field strengths lost:", sorted(set(d["MRI"]) - set(d.loc[~d["unknown_sex"], "MRI"])))
+```
+
+## Same train/test split for both versions
+
+Split by scan (80/20, fixed seed). The test set used for the comparison
+contains only scans that are in **both** versions: no unknown-sex mice and no
+medetomidine-only scans.
+
+```{python}
+rng = np.random.default_rng(SEED)
+is_test = rng.random(len(d)) < TEST_FRACTION
+med_only_left = d.index[(d["Anesthesia_Med"] == 1) & ~d["unknown_sex"]]
+excluded_from_dropped = set(d.index[d["unknown_sex"]]) | set(med_only_left)
+
+train_imputed = d.index[~is_test]
+train_dropped = np.array([i for i in train_imputed if i not in excluded_from_dropped])
+test_common = np.array([i for i in d.index[is_test] if i not in excluded_from_dropped])
+dropped_mice = np.array(sorted(d.index[d["unknown_sex"]]))
+print(f"train imputed {len(train_imputed)}, train dropped {len(train_dropped)}, common test {len(test_common)}")
+```
+
+## Fit both models
+
+```{python}
+def make_normdata(name, covs):
+    return NormData.from_dataframe(name, d, covariates=covs, batch_effects=[],
+                                   response_vars=COMPONENTS, remove_Nan=False)
+
+
+def subset(nd, idx):
+    x = nd.sel(observations=idx)
+    x.attrs = dict(nd.attrs)
+    return x
+
+
+def make_model(covs, save_dir):
+    spline_cols = [covs.index(c) for c in ["Age(week)", "FD average", "log_tSNR"]]
+    def basis():
+        return CompositeBasisFunction(parts=[
+            BsplineBasisFunction(basis_column=c, degree=3, nknots=5) for c in spline_cols])
+    return NormativeModel(
+        BLR(basis_function_mean=basis(), basis_function_var=basis(),
+            heteroskedastic=True, warp_name="WarpSinhArcsinh"),
+        inscaler="standardize", outscaler="standardize", y_transform="log",
+        savemodel=True, evaluate_model=False, saveresults=False, saveplots=False,
+        save_dir=str(save_dir))
+
+
+cov_dropped = [c for c in covariates if c != "Anesthesia_Med"]
+versions = {
+    "Imputed": dict(covs=covariates, train=train_imputed),
+    "Dropped": dict(covs=cov_dropped, train=train_dropped),
+}
+for name, v in versions.items():
+    nd = make_normdata(name, v["covs"])
+    v["nd"] = nd
+    v["model"] = make_model(v["covs"], out_dir / f"model_{name}")
+    v["model"].fit(subset(nd, v["train"]))
+    v["test"] = subset(nd, test_common)
+    v["model"].predict(v["test"])
+    print(f"{name}: trained on {len(v['train'])} scans")
+```
+
+## Test statistics (same test scans)
+
+```{python}
+CENTILES = np.array([0.05, 0.25, 0.5, 0.75, 0.95])
+Q = norm.ppf(CENTILES)
+
+
+def frame(x, var):
+    a = x[var]
+    return pd.DataFrame(a.values, index=a.coords["observations"].values.astype(int),
+                        columns=[str(r) for r in a.coords["response_vars"].values])[COMPONENTS]
+
+
+rows = []
+for name, v in versions.items():
+    z, y, yhat = frame(v["test"], "Z"), frame(v["test"], "Y"), frame(v["test"], "Yhat")
+    v["z"] = z
+    for c in COMPONENTS:
+        ly, lyh = np.log(y[c]), np.log(yhat[c])
+        rows.append(dict(
+            Version=name, Network=f"{ACRONYM[c]} ({c})",
+            R2_logDR=1 - ((ly - lyh) ** 2).sum() / ((ly - ly.mean()) ** 2).sum(),
+            ShapiroW=shapiro(z[c])[0],
+            MACE=np.mean(np.abs((z[c].values[:, None] < Q).mean(0) - CENTILES)),
+            mean_z=z[c].mean(), SD_z=z[c].std()))
+stats = pd.DataFrame(rows)
+stats.round(4).to_csv(out_dir / "test_statistics.tsv", sep="\t", index=False)
+print("Mean over the 18 networks:")
+print(stats.groupby("Version")[["R2_logDR", "ShapiroW", "MACE", "mean_z", "SD_z"]].mean().round(3).T.to_string())
+print("\nPer network:")
+print(stats.pivot(index="Network", columns="Version", values=["R2_logDR", "MACE", "SD_z"]).round(3).to_string())
+```
+
+## Calibration by dataset (test scans)
+
+```{python}
+rows = []
+for name, v in versions.items():
+    info = d.loc[v["z"].index]
+    for ds, idx in info.groupby("Dataset_name").groups.items():
+        if len(idx) < 8:
+            continue
+        zz = v["z"].loc[idx]
+        rows.append(dict(Dataset=ds, N_test=len(idx), Version=name,
+                         mean_z=zz.mean().mean(), SD_z=zz.std().mean()))
+calib = pd.DataFrame(rows)
+calib.round(3).to_csv(out_dir / "calibration_by_dataset.tsv", sep="\t", index=False)
+print(calib.pivot_table(index=["Dataset", "N_test"], columns="Version", values=["mean_z", "SD_z"]).round(2).to_string())
+```
+
+## Figure 1: QQ plots, imputed vs dropped (same test scans)
+
+If the two versions give the same model, the two clouds overlap.
+
+```{python}
+nets = SELECTED_COMPONENTS[:-1] + ["comp11", SELECTED_COMPONENTS[-1]]
+fig, axes = plt.subplots(1, len(nets), figsize=(3 * len(nets), 3.2), sharex=True, sharey=True)
+for ax, c in zip(axes, nets):
+    for name, color, marker in [("Imputed", IMP_COLOR, "o"), ("Dropped", DROP_COLOR, "x")]:
+        zz = np.sort(versions[name]["z"][c].values)
+        theo = norm.ppf((np.arange(1, len(zz) + 1) - 0.5) / len(zz))
+        ax.plot(theo, zz, marker, ms=3, alpha=0.6, color=color, label=name)
+    ax.plot([-3.5, 3.5], [-3.5, 3.5], "--", color="#52514e", lw=1)
+    ax.set(xlim=(-3.5, 3.5), ylim=(-5, 6), title=ACRONYM[c], xlabel="Theoretical quantile")
+    ax.grid(alpha=0.3)
+axes[0].set_ylabel("Observed z")
+axes[-1].legend(frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1))
+fig.suptitle(f"Same {len(test_common)} test scans: random sex (imputed) vs unknown-sex mice dropped", y=1.03)
+fig.tight_layout()
+fig.savefig(fig_dir / "qq_imputed_vs_dropped.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+## Figure 2: the dropped mice, scored as unseen by the dropped model
+
+Healthy mice from sites the dropped model has never seen. Ideally each site
+would sit around 0 with SD 1.
+
+```{python}
+dm = versions["Dropped"]
+unseen = subset(dm["nd"], dropped_mice)
+dm["model"].predict(unseen)
+z_unseen = frame(unseen, "Z")
+info = d.loc[z_unseen.index]
+by_site = pd.DataFrame({
+    "scans": z_unseen.groupby(info["Protocol"].values).size(),
+    "mean_z": z_unseen.groupby(info["Protocol"].values).mean().mean(axis=1),
+    "SD_z": z_unseen.groupby(info["Protocol"].values).std().mean(axis=1),
+}).sort_values("mean_z")
+by_site.round(3).to_csv(out_dir / "dropped_mice_as_unseen_by_site.tsv", sep="\t")
+allz = z_unseen.values.ravel()
+print(f"All dropped mice: mean z {allz.mean():.2f}, SD z {z_unseen.std().mean():.2f}, "
+      f"|z| > 1.96: {100 * (np.abs(allz) > 1.96).mean():.1f} % (expected 5 %)")
+print(by_site.round(2).to_string())
+
+fig, ax = plt.subplots(figsize=(8, 0.45 * len(by_site) + 1.2))
+yy = np.arange(len(by_site))
+is_med = by_site.index.str.contains(r"_med(?:_|$)")   # medetomidine only, not mediso
+ax.axvspan(-1.96, 1.96, color="#ecebe6", zorder=0)
+ax.axvline(0, color="#52514e", lw=1)
+ax.errorbar(by_site["mean_z"], yy, xerr=by_site["SD_z"], fmt="none", ecolor="#9a9890", lw=1.2, zorder=1)
+ax.scatter(by_site["mean_z"], yy, s=60, zorder=2,
+           color=np.where(is_med, "#c0392b", IMP_COLOR))
+ax.set_yticks(yy)
+ax.set_yticklabels([f"{p}  (n={n})" for p, n in zip(by_site.index, by_site["scans"])], fontsize=9)
+ax.set_xlabel("z-score (mean ± SD over scans and networks)")
+ax.set_title("Unknown-sex mice scored by the model trained without them\n"
+             "red = medetomidine-only sites; grey band = ±1.96", loc="left", fontsize=10)
+ax.spines[["top", "right"]].set_visible(False)
+fig.tight_layout()
+fig.savefig(fig_dir / "dropped_mice_as_unseen.png", dpi=200, bbox_inches="tight")
+plt.show()
+```

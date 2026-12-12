@@ -288,6 +288,10 @@ def from_dummies(row, cols, prefix, reference):
 
 group_labels = pd.DataFrame(index=groups_df.index)
 group_labels["Dataset"] = groups_df["Dataset_name"]
+# datasets that mix anesthesia states split into one group per state
+# (Awake_Rest -> Awake_Rest_awake / _iso / _mediso, etc.; see dataset_groups.py)
+from dataset_groups import add_dataset_group
+group_labels["Dataset by anesthesia"] = add_dataset_group(groups_df)["Dataset_group"]
 group_labels["Sex"] = np.where(
     groups_df.get("Sex_unknown", 0) == 1, "Unknown",
     np.where(groups_df["Sex_encoded"] == 1, "M", "F")
@@ -331,6 +335,7 @@ if len(flag):
 
 # ---------------- QQ plots by group ----------------
 palette = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
+palette = palette + [plt.get_cmap("tab20")(i) for i in range(20)]   # enough colours for the dataset groups
 
 for variable in group_labels.columns:
     counts = group_labels[variable].value_counts()
@@ -429,14 +434,16 @@ harmonized = pd.DataFrame(
 harmonized = np.exp(harmonized)
 harm_input[response_vars] = np.exp(harm_input[response_vars])
 
-harm_out = harm_input[["Dataset_name", "Age(week)"]].join(
+harm_input["Dataset_group"] = add_dataset_group(harm_input)["Dataset_group"]
+harm_out = harm_input[["Dataset_name", "Dataset_group", "Age(week)"]].join(
     harmonized.add_suffix("_harmonized"))
 harm_out.to_csv(model_dir / "Harmonized_data.csv")
 
 # ---------------- scatter plots ----------------
-datasets = sorted(harm_input["Dataset_name"].unique())
+datasets = sorted(harm_input["Dataset_group"].unique())   # mixed datasets split by anesthesia
 cmap = plt.get_cmap("tab20")
 colors = {d: cmap(i % 20) for i, d in enumerate(datasets)}
+markers = {d: ("o" if i < 20 else "^") for i, d in enumerate(datasets)}   # 22 groups > 20 colours
 
 for comp, name in qq_components.items():
     fig, axes = plt.subplots(1, 2, figsize=(11, 4), sharey=True)
@@ -445,8 +452,8 @@ for comp, name in qq_components.items():
         (axes[1], harmonized[comp], f"Harmonized (protocol of {reference_dataset})"),
     ]:
         for d in datasets:
-            m = harm_input["Dataset_name"] == d
-            ax.scatter(harm_input.loc[m, "Age(week)"], values[m], s=10, alpha=0.6,
+            m = harm_input["Dataset_group"] == d
+            ax.scatter(harm_input.loc[m, "Age(week)"], values[m], s=10, alpha=0.6, marker=markers[d],
                        color=colors[d], label=f"{d} (n={m.sum()})", edgecolors="none")
         ax.set_title(title)
         ax.set_xlabel("Age (weeks)")
@@ -461,9 +468,9 @@ for comp, name in qq_components.items():
 
 # how much of the between-dataset spread is removed
 spread = pd.DataFrame({
-    "SD of dataset means, raw": harm_input.groupby("Dataset_name")[list(qq_components)].mean().std(),
-    "SD of dataset means, harmonized": harmonized.join(harm_input["Dataset_name"])
-        .groupby("Dataset_name")[list(qq_components)].mean().std(),
+    "SD of dataset-group means, raw": harm_input.groupby("Dataset_group")[list(qq_components)].mean().std(),
+    "SD of dataset-group means, harmonized": harmonized.join(harm_input["Dataset_group"])
+        .groupby("Dataset_group")[list(qq_components)].mean().std(),
 }).round(3)
 spread.index = [f"{qq_components[c]} ({c})" for c in spread.index]
 print("\nBetween-dataset spread before/after harmonization:")

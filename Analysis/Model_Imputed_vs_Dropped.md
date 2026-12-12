@@ -125,22 +125,61 @@ print("Field strengths lost:", sorted(set(d["MRI"]) - set(d.loc[~d["unknown_sex"
     Coil_encoded             245                        161
     Field strengths lost: [4.7]
 
+## Where the mice are dropped
+
+This is the only place where scans are removed. Two groups go out of the
+**Dropped** version:
+
+1.  the 139 unknown-sex mice (`unknown_sex == True`, from
+    `Sex_imputed.csv`);
+2.  the 5 medetomidine-only scans that are left after step 1 (Douglas),
+    because one covariate level with 5 scans cannot be estimated.
+
+The **Imputed** version keeps everything. The list of removed scans is
+saved in `dropped_scans.tsv`, so it can be checked.
+
+``` python
+# ---- 1. the unknown-sex mice --------------------------------------------
+drop_unknown_sex = set(d.index[d["unknown_sex"]])
+# ---- 2. the medetomidine-only scans that would be left alone ------------
+drop_med_only = set(d.index[(d["Anesthesia_Med"] == 1) & ~d["unknown_sex"]])
+excluded_from_dropped = drop_unknown_sex | drop_med_only
+
+dropped_table = d.loc[sorted(excluded_from_dropped),
+                      ["Scan_id", "Participant_Id", "Dataset_name", "Protocol", "Age(week)", "unknown_sex"]].copy()
+dropped_table["reason"] = np.where(dropped_table["unknown_sex"], "unknown sex", "medetomidine-only left alone")
+dropped_table.drop(columns="unknown_sex").to_csv(out_dir / "dropped_scans.tsv", sep="\t", index=False)
+print(dropped_table.groupby(["reason", "Dataset_name", "Protocol"]).size().rename("scans").to_string())
+print(f"\nTotal removed in the Dropped version: {len(excluded_from_dropped)} scans")
+```
+
+    reason                        Dataset_name  Protocol                 
+    medetomidine-only left alone  Douglas       7T_TR1000_RT_med              5
+    unknown sex                   Multicenter   4.7T_TR2000_RT_iso           14
+                                                7T_TR1500_cryo_awake         13
+                                                7T_TR1700_cryo_med_high      26
+                                                7T_TR2000_RT_iso             11
+                                                7T_TR2000_RT_med_high        15
+                                                7T_TR2000_cryo_med_high      15
+                                                9.4T_TR1000_cryo_iso_high    15
+                                                9.4T_TR1300_cryo_med_high    15
+                                                9.4T_TR2000_RT_mediso        15
+
+    Total removed in the Dropped version: 144 scans
+
 ## Same train/test split for both versions
 
 Split by scan (80/20, fixed seed). The test set used for the comparison
-contains only scans that are in **both** versions: no unknown-sex mice
-and no medetomidine-only scans.
+contains only scans that are in **both** versions.
 
 ``` python
 rng = np.random.default_rng(SEED)
 is_test = rng.random(len(d)) < TEST_FRACTION
-med_only_left = d.index[(d["Anesthesia_Med"] == 1) & ~d["unknown_sex"]]
-excluded_from_dropped = set(d.index[d["unknown_sex"]]) | set(med_only_left)
 
-train_imputed = d.index[~is_test]
-train_dropped = np.array([i for i in train_imputed if i not in excluded_from_dropped])
+train_imputed = d.index[~is_test]                                                     # Imputed: everything
+train_dropped = np.array([i for i in train_imputed if i not in excluded_from_dropped])  # Dropped: minus the scans above
 test_common = np.array([i for i in d.index[is_test] if i not in excluded_from_dropped])
-dropped_mice = np.array(sorted(d.index[d["unknown_sex"]]))
+dropped_mice = np.array(sorted(drop_unknown_sex))       # scored later as unseen by the Dropped model
 print(f"train imputed {len(train_imputed)}, train dropped {len(train_dropped)}, common test {len(test_common)}")
 ```
 
@@ -173,7 +212,7 @@ def make_model(covs, save_dir):
         save_dir=str(save_dir))
 
 
-cov_dropped = [c for c in covariates if c != "Anesthesia_Med"]
+cov_dropped = [c for c in covariates if c != "Anesthesia_Med"]   # Dropped: no medetomidine-only covariate
 versions = {
     "Imputed": dict(covs=covariates, train=train_imputed),
     "Dropped": dict(covs=cov_dropped, train=train_dropped),
@@ -190,7 +229,7 @@ for name, v in versions.items():
 
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 9.695610252418729e-139.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:10 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:09:44 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -272,7 +311,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 8.878052383618457e-200.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:14 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:09:48 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -342,7 +381,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 7.76523106525326e-62.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:18 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:09:52 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -422,7 +461,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.2733952873930522e-97.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:22 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:09:55 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -504,7 +543,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.0480546608048085e-93.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:27 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:00 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -584,7 +623,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.748606252774707e-105.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:31 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:04 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -646,6 +685,10 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.8299639514751097e-105.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:05 - Posterior estimation failed: 
+    Matrix is not positive definite. 
+    The optimizer could not find a stable solution. Retrying optimization.
+      warnings.warn(message, category)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.8326289803155104e-105.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.7727985871693142e-105.
@@ -666,7 +709,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.0017485999161917e-132.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:39 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:12 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -694,6 +737,10 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.9855409162116682e-132.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:13 - Posterior estimation failed: 
+    Matrix is not positive definite. 
+    The optimizer could not find a stable solution. Retrying optimization.
+      warnings.warn(message, category)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.0011915271624045e-132.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.001748460492203e-132.
@@ -748,7 +795,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 7.61887423790412e-80.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:44 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:17 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -814,7 +861,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 8.024641656622691e-119.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:49 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:22 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -894,7 +941,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 8.091529356301314e-51.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:02:56 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:29 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -972,7 +1019,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 8.693215653465922e-131.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:04 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:37 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1052,7 +1099,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 5.888373224892855e-109.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:10 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:42 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1116,7 +1163,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.470879655258818e-132.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:14 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:46 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1196,7 +1243,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.837055644295695e-55.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:18 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:50 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1260,7 +1307,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 3.771742832322197e-137.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:22 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:54 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1326,7 +1373,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.1555311460690915e-163.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:27 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:10:59 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1399,7 +1446,7 @@ for name, v in versions.items():
 
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.0064108210258171e-82.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:46 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:19 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1479,7 +1526,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 6.582800966217635e-31.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:49 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:22 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1553,7 +1600,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 5.022193917769345e-113.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:53 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:26 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1631,7 +1678,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 5.642998438369074e-94.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:56 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:28 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1709,7 +1756,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 3.4505847214843115e-29.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:03:59 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:32 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1779,7 +1826,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.7416405065357124e-38.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:03 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:35 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1841,7 +1888,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 9.708661177064072e-59.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:10 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:42 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1921,7 +1968,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.6758186048637845e-123.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:13 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:45 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -1991,7 +2038,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.943007098838493e-37.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:16 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:48 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2071,7 +2118,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.9790283579142726e-88.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:19 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:51 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2141,6 +2188,10 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 3.0525054295357725e-88.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:52 - Posterior estimation failed: 
+    Matrix is not positive definite. 
+    The optimizer could not find a stable solution. Retrying optimization.
+      warnings.warn(message, category)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.4686520664993025e-88.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.695628410055321e-88.
@@ -2149,7 +2200,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.988103064108846e-187.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:23 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:55 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2229,7 +2280,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 6.768518257557071e-75.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:26 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:11:58 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2307,7 +2358,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.6659310419896038e-78.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:29 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:12:02 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2381,7 +2432,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 4.0007621216415516e-51.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:33 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:12:05 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2459,7 +2510,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 1.2932109483985611e-31.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:36 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:12:08 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2523,7 +2574,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 6.71059641954094e-103.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:39 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:12:11 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2595,7 +2646,7 @@ for name, v in versions.items():
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
     /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/regression_model/blr.py:697: LinAlgWarning: An ill-conditioned matrix detected: slice 0 has rcond = 2.5962998261277496e-36.
       invAXt: np.ndarray = linalg.solve(self.A, X.T, check_finite=False)
-    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 94029 - 2026-12-11 17:04:42 - Posterior estimation failed: 
+    /home/traaffneu/giuvas/.conda/envs/pcn14/lib/python3.12/site-packages/pcntoolkit/util/output.py:342: UserWarning: Process: 110801 - 2026-12-11 18:12:14 - Posterior estimation failed: 
     Matrix is not positive definite. 
     The optimizer could not find a stable solution. Retrying optimization.
       warnings.warn(message, category)
@@ -2794,7 +2845,7 @@ fig.savefig(fig_dir / "qq_imputed_vs_dropped.png", dpi=200, bbox_inches="tight")
 plt.show()
 ```
 
-![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-10-output-1.png)
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-11-output-1.png)
 
 ## Figure 2: the dropped mice, scored as unseen by the dropped model
 
@@ -2849,4 +2900,249 @@ plt.show()
     9.4T_TR1000_cryo_iso_high     15    0.88  0.92
     7T_TR1500_cryo_awake          13    0.90  0.82
 
-![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-11-output-2.png)
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-12-output-2.png)
+
+# All comparison figures
+
+Every figure below shows both versions: **Imputed** (dark blue) and
+**Dropped** (orange). If dropping the mice changed the model, the two
+would separate.
+
+## Figure 3: test statistics per network
+
+``` python
+metrics = [("R2_logDR", "R² (log DR)"), ("MACE", "MACE (0 = ideal)"),
+           ("ShapiroW", "Shapiro W (1 = ideal)"), ("SD_z", "SD of z (1 = ideal)")]
+order = stats[stats.Version == "Imputed"].sort_values("R2_logDR")["Network"].tolist()
+fig, axes = plt.subplots(1, len(metrics), figsize=(16, 6), sharey=True)
+yy = np.arange(len(order))
+for ax, (col, label) in zip(axes, metrics):
+    for name, color, marker in [("Imputed", IMP_COLOR, "o"), ("Dropped", DROP_COLOR, "D")]:
+        s = stats[stats.Version == name].set_index("Network").loc[order, col]
+        ax.scatter(s.values, yy, color=color, marker=marker, s=28, label=name, alpha=0.85)
+    if col == "SD_z":
+        ax.axvline(1, color="#52514e", ls="--", lw=1)
+    ax.set_xlabel(label)
+    ax.grid(axis="x", alpha=0.3)
+    ax.spines[["top", "right"]].set_visible(False)
+axes[0].set_yticks(yy)
+axes[0].set_yticklabels(order, fontsize=8)
+axes[-1].legend(frameon=False, loc="lower right")
+fig.suptitle("Test statistics per network (same test scans)", y=1.01)
+fig.tight_layout()
+fig.savefig(fig_dir / "statistics_per_network.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-13-output-1.png)
+
+## Figure 4: QQ plots, all 18 networks
+
+``` python
+fig, axes = plt.subplots(3, 6, figsize=(18, 9), sharex=True, sharey=True)
+for ax, c in zip(axes.ravel(), COMPONENTS):
+    for name, color, marker in [("Imputed", IMP_COLOR, "o"), ("Dropped", DROP_COLOR, "x")]:
+        zz = np.sort(versions[name]["z"][c].values)
+        theo = norm.ppf((np.arange(1, len(zz) + 1) - 0.5) / len(zz))
+        ax.plot(theo, zz, marker, ms=2.5, alpha=0.6, color=color, label=name)
+    ax.plot([-3.5, 3.5], [-3.5, 3.5], "--", color="#52514e", lw=1)
+    ax.set(xlim=(-3.5, 3.5), ylim=(-5, 6))
+    ax.set_title(f"{ACRONYM[c]} ({c})", fontsize=9)
+    ax.grid(alpha=0.3)
+for ax in axes[-1]:
+    ax.set_xlabel("Theoretical quantile")
+for ax in axes[:, 0]:
+    ax.set_ylabel("Observed z")
+axes[0, -1].legend(frameon=False, loc="upper left")
+fig.suptitle(f"QQ plots, all networks, same {len(test_common)} test scans", y=1.01)
+fig.tight_layout()
+fig.savefig(fig_dir / "qq_all_networks.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-14-output-1.png)
+
+## Figure 5: QQ by sex and by dataset (18 networks pooled)
+
+Each line is one group; a group that bends away from the diagonal is
+miscalibrated. Left: Imputed, right: Dropped.
+
+``` python
+test_info = d.loc[test_common].copy()
+test_info["Sex"] = np.where(test_info["Sex_encoded"] == 1, "M", "F")
+groupings = [("Sex", {"F": "#d6457a", "M": "#2a78d6"}),
+             ("Dataset_name", None)]
+for var, colors in groupings:
+    groups = [g for g, n in test_info[var].value_counts().items() if n >= 8]
+    if colors is None:
+        cmap = plt.get_cmap("tab10")
+        colors = {g: cmap(i % 10) for i, g in enumerate(groups)}
+    fig, axes = plt.subplots(1, 2, figsize=(11, 5), sharex=True, sharey=True)
+    for ax, name in zip(axes, ["Imputed", "Dropped"]):
+        z = versions[name]["z"]
+        for g in groups:
+            idx = test_info.index[test_info[var] == g]
+            zz = np.sort(z.loc[idx].values.ravel())
+            theo = norm.ppf((np.arange(1, len(zz) + 1) - 0.5) / len(zz))
+            ax.plot(theo, zz, ".", ms=2, alpha=0.5, color=colors[g], label=f"{g} (n={len(idx)})")
+        ax.plot([-3.5, 3.5], [-3.5, 3.5], "--", color="#52514e", lw=1)
+        ax.set(xlim=(-3.5, 3.5), ylim=(-5, 6), title=name, xlabel="Theoretical quantile")
+        ax.grid(alpha=0.3)
+    axes[0].set_ylabel("Observed z")
+    axes[1].legend(frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1), markerscale=4)
+    fig.suptitle(f"QQ by {var} (test scans, 18 networks pooled)", y=1.02)
+    fig.tight_layout()
+    fig.savefig(fig_dir / f"qq_by_{var}.png", dpi=200, bbox_inches="tight")
+    plt.show()
+```
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-15-output-1.png)
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-15-output-2.png)
+
+## Figure 6: the same scans under the two models
+
+Each point is one test scan and network: z from the Imputed model (x) vs
+z from the Dropped model (y). On the diagonal = same z-score in both
+models.
+
+``` python
+zi = versions["Imputed"]["z"].values.ravel()
+zd = versions["Dropped"]["z"].values.ravel()
+r = np.corrcoef(zi, zd)[0, 1]
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.8))
+ax = axes[0]
+ax.plot(zi, zd, ".", ms=2, alpha=0.3, color=IMP_COLOR)
+ax.plot([-5, 6], [-5, 6], "--", color="#52514e", lw=1)
+ax.set(xlim=(-5, 6), ylim=(-5, 6), xlabel="z, Imputed", ylabel="z, Dropped",
+       title=f"Same scans: r = {r:.3f}, mean |difference| = {np.mean(np.abs(zi - zd)):.3f}")
+ax.grid(alpha=0.3)
+ax = axes[1]
+bins = np.linspace(-5, 5, 61)
+ax.hist(zi, bins=bins, density=True, histtype="step", lw=1.6, color=IMP_COLOR, label="Imputed")
+ax.hist(zd, bins=bins, density=True, histtype="step", lw=1.6, color=DROP_COLOR, label="Dropped")
+xs = np.linspace(-5, 5, 200)
+ax.plot(xs, norm.pdf(xs), "--", color="#52514e", lw=1, label="N(0, 1)")
+ax.set(xlabel="z-score", ylabel="density", title="Distribution of test z-scores")
+ax.legend(frameon=False)
+for a in axes:
+    a.spines[["top", "right"]].set_visible(False)
+fig.tight_layout()
+fig.savefig(fig_dir / "z_same_scans.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-16-output-1.png)
+
+## Figure 7: calibration by dataset
+
+``` python
+fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), sharey=True)
+datasets = calib[calib.Version == "Imputed"].sort_values("N_test")["Dataset"].tolist()
+yy = np.arange(len(datasets))
+for ax, col, ideal in [(axes[0], "mean_z", 0), (axes[1], "SD_z", 1)]:
+    for name, color, marker, dy in [("Imputed", IMP_COLOR, "o", -0.12), ("Dropped", DROP_COLOR, "D", 0.12)]:
+        s = calib[calib.Version == name].set_index("Dataset").loc[datasets, col]
+        ax.scatter(s.values, yy + dy, color=color, marker=marker, s=40, label=name)
+    ax.axvline(ideal, color="#52514e", ls="--", lw=1)
+    ax.set_xlabel(f"{col} (ideal {ideal})")
+    ax.grid(axis="x", alpha=0.3)
+    ax.spines[["top", "right"]].set_visible(False)
+n = calib[calib.Version == "Imputed"].set_index("Dataset").loc[datasets, "N_test"]
+axes[0].set_yticks(yy)
+axes[0].set_yticklabels([f"{ds} (n={k})" for ds, k in zip(datasets, n)])
+axes[1].legend(frameon=False, loc="lower right")
+fig.suptitle("Calibration by dataset (test scans, mean over 18 networks)", y=1.02)
+fig.tight_layout()
+fig.savefig(fig_dir / "calibration_by_dataset.png", dpi=200, bbox_inches="tight")
+plt.show()
+```
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-17-output-1.png)
+
+## Figures 8–10: centile curves for age, FD and tSNR
+
+Curves are computed for a **reference mouse** (the most common protocol
+of the Awake dataset, median FD and tSNR); only the plotted variable
+changes. Points are the **harmonized** test scans: each scan’s z-score
+is put back on the reference mouse’s curve at its own value of the
+plotted variable, so points and curves are comparable. Solid = Imputed,
+dashed = Dropped.
+
+``` python
+import copy
+import xarray as xr
+
+awake = d[d["Dataset_name"] == "Awake"]
+reference = {c: awake[c].mode().iloc[0] for c in covariates}
+reference["FD average"] = d["FD average"].median()
+reference["log_tSNR"] = d["log_tSNR"].median()
+
+
+def reference_frame(n, covs, vary=None, values=None):
+    f = pd.DataFrame({c: [reference[c]] * n for c in covs})
+    if vary is not None:
+        f[vary] = values
+    for c in COMPONENTS:
+        f[c] = 1.0          # placeholder Y (log needs > 0), not used
+    return f
+
+
+def centile_curves(v, var, grid):
+    f = reference_frame(len(grid), v["covs"], var, grid)
+    nd = NormData.from_dataframe("grid", f, covariates=v["covs"], batch_effects=[],
+                                 response_vars=COMPONENTS, remove_Nan=False)
+    v["model"].compute_centiles(nd, centiles=[0.05, 0.5, 0.95])
+    return nd["centiles"]
+
+
+def harmonize(v, var, idx):
+    """z of each scan placed on the reference mouse's distribution at the scan's own value of var."""
+    model = v["model"]
+    f = reference_frame(len(idx), v["covs"], var, d.loc[idx, var].values)
+    nd = NormData.from_dataframe("harm", f, covariates=v["covs"], batch_effects=[],
+                                 response_vars=COMPONENTS, remove_Nan=False)
+    model.preprocess(nd)
+    z = v["z"].loc[idx, [str(r) for r in nd.coords["response_vars"].values]]
+    nd["Z"] = xr.DataArray(z.values, dims=("observations", "response_vars"),
+                           coords=(nd.coords["observations"], nd.coords["response_vars"]))
+    for rv in model.response_vars:
+        X, be, _, _, _ = model.extract_data(nd.sel({"response_vars": rv}))
+        nd["Y"].loc[{"response_vars": rv}] = model[rv].backward(X, be, nd.Z.sel({"response_vars": rv}))
+    model.postprocess(nd)
+    return pd.DataFrame(nd.Y.values, index=idx, columns=[str(r) for r in nd.Y.coords["response_vars"].values])
+
+
+PLOTS = [("Age(week)", "Age (weeks)"), ("FD average", "FD average (mm)"), ("log_tSNR", "log tSNR")]
+for k, (var, xlabel) in enumerate(PLOTS, start=8):
+    grid = np.linspace(d[var].quantile(0.005), d[var].quantile(0.995), 120)
+    fig, axes = plt.subplots(1, len(nets), figsize=(3.2 * len(nets), 3.6))
+    for name, color, ls in [("Imputed", IMP_COLOR, "-"), ("Dropped", DROP_COLOR, "--")]:
+        v = versions[name]
+        cent = centile_curves(v, var, grid)
+        harm = harmonize(v, var, test_common)
+        for ax, c in zip(axes, nets):
+            cc = cent.sel(response_vars=c)
+            ax.scatter(d.loc[test_common, var], harm[c], s=4, color=color, alpha=0.25, lw=0)
+            ax.plot(grid, cc.sel(centile=0.5), color=color, ls=ls, lw=1.8, label=f"{name} median")
+            ax.plot(grid, cc.sel(centile=0.05), color=color, ls=ls, lw=0.9)
+            ax.plot(grid, cc.sel(centile=0.95), color=color, ls=ls, lw=0.9)
+    for ax, c in zip(axes, nets):
+        ax.set_title(ACRONYM[c])
+        ax.set_xlabel(xlabel)
+        ax.spines[["top", "right"]].set_visible(False)
+        lo, hi = np.nanpercentile(np.concatenate([harmonize(versions["Imputed"], var, test_common)[c].values]), [0.5, 99.5])
+        ax.set_ylim(lo * 0.8, hi * 1.2)
+    axes[0].set_ylabel("DR value (5th, 50th, 95th centile)")
+    axes[-1].legend(frameon=False, loc="upper left", bbox_to_anchor=(1.02, 1))
+    fig.suptitle(f"Figure {k}: centiles vs {xlabel}, reference mouse; points = harmonized test scans", y=1.03)
+    fig.tight_layout()
+    fig.savefig(fig_dir / f"centiles_{var.split('(')[0].replace(' ', '_')}.png", dpi=200, bbox_inches="tight")
+    plt.show()
+```
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-18-output-1.png)
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-18-output-2.png)
+
+![](Model_Imputed_vs_Dropped_files/figure-commonmark/cell-18-output-3.png)
